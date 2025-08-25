@@ -1,0 +1,1027 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+
+// ==========================
+// Minimal, robust, no fragile regex
+// ==========================
+
+// === Draft order (Riot)
+const PHASES = [
+  { kind: "ban", label: "Bans 1/2", turns: ["BLUE", "RED", "BLUE", "RED", "BLUE", "RED"] },
+  { kind: "pick", label: "Picks 1/2", turns: ["BLUE", "RED", "RED", "BLUE", "BLUE", "RED"] },
+  { kind: "ban", label: "Bans 2/2", turns: ["RED", "BLUE", "RED", "BLUE"] },
+  { kind: "pick", label: "Picks 2/2", turns: ["RED", "BLUE", "BLUE", "RED"] },
+];
+
+const LOL_BG_URL = "https://ddragon.leagueoflegends.com/cdn/img/champion/splash/Ahri_0.jpg";
+// Shared role helpers (shorter code)
+const ROLES = ['TOP','JUNGLE','MID','ADC','SUPPORT'];
+const ROLE_ICON_KEY = { TOP:'top', JUNGLE:'jungle', MID:'middle', ADC:'bottom', SUPPORT:'utility' };
+const roleIconURL = (role)=> `https://raw.communitydragon.org/latest/plugins/rcp-fe-lol-clash/global/default/assets/images/position-selector/positions/icon-position-${(ROLE_ICON_KEY[role]||role.toLowerCase())}.png`;
+const ROLE_LABELS = { ALL:'Tous', TOP:'Top', JUNGLE:'Jungle', MID:'Mid', ADC:'ADC', SUPPORT:'Support' };
+
+// === Shareable state (1v1 by link)
+const b64urlEncode = (obj)=>{
+  const json = JSON.stringify(obj);
+  const b = typeof window!=="undefined" ? window.btoa(unescape(encodeURIComponent(json))) : Buffer.from(json,'utf8').toString('base64');
+  return b.replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+};
+const b64urlDecode = (s)=>{
+  const b = s.replace(/-/g,'+').replace(/_/g,'/');
+  const pad = b + '==='.slice((b.length+3)%4);
+  const json = typeof window!=="undefined" ? decodeURIComponent(escape(window.atob(pad))) : Buffer.from(pad,'base64').toString('utf8');
+  return JSON.parse(json);
+};
+
+// Role inference fallback (for selector completeness)
+let ROLE_INFER = new Map();
+function inferRolesFromTags(tags = []){
+  const r = new Set();
+  tags.forEach(t=>{
+    if (t==='Support') r.add('SUPPORT');
+    if (t==='Marksman') r.add('ADC');
+    if (t==='Mage') r.add('MID');
+    if (t==='Assassin'){ r.add('MID'); r.add('JUNGLE'); }
+    if (t==='Tank'){ r.add('TOP'); r.add('JUNGLE'); r.add('SUPPORT'); }
+    if (t==='Fighter'){ r.add('TOP'); r.add('JUNGLE'); }
+  });
+  return [...r];
+}
+
+
+// === GAME 1 frequencies (embedded)
+const rawData = `BB1,RB1,BB2,RB2,BB3,RB3,BP1,RP1-2,BP2-3,RP3,RB4,BB4,RB5,BB5,RP4,BP4-5,RP5
+['Aurora (4); Varus (3); Gwen (2); Pantheon (2); Rumble (2); Yone (2); Azir (1); Nautilus (1); Neeko (1); Trundle (1); Viego (1)'],['Varus (7); Pantheon (4); Yunara (3); Azir (2); Vi (2); Yone (2)'],['Gwen (5); Taliyah (3); Aurora (2); Maokai (2); Neeko (2); Poppy (2); Akali (1); Pantheon (1); Varus (1); Xin Zhao (1)'],['Yunara (6); Azir (3); Gwen (2); Pantheon (2); Galio (1); Jarvan IV (1); Poppy (1); Skarner (1); Varus (1); Wukong (1); Yone (1)'],['Varus (3); Yunara (3); Azir (2); Taliyah (2); Trundle (2); Annie (1); Aurora (1); Jax (1); Neeko (1); Poppy (1); Rumble (1); Sion (1); Ziggs (1)'],['Gwen (4); Pantheon (4); Yunara (3); Annie (2); Sion (2); Azir (1); Galio (1); Taliyah (1); Wukong (1); Yone (1)'],['Wukong (5); Azir (4); Varus (3); Yunara (2); Orianna (1); Pantheon (1); Rumble (1); Taliyah (1); Trundle (1); Xin Zhao (1)'],['Rumble (10); Taliyah (5); Wukong (5); Annie (4); Orianna (2); Pantheon (2); Xin Zhao (2); Corki (1); Jayce (1); Jinx (1); Kai’Sa (1); Nautilus (1); Nocturne (1); Sion (1); Varus (1); Vi (1); Viktor (1)'],['Galio (4); Gwen (4); Rumble (3); Sion (3); Ambessa (2); Jarvan IV (2); Orianna (2); Ornn (2); Skarner (2); Taliyah (2); Trundle (2); Xin Zhao (2); Ahri (1); Annie (1); Aurora (1); Azir (1); Braum (1); Jhin (1); K’Sante (1); Nautilus (1); Poppy (1); Ryze (1)'],['Sivir (3); Aurora (2); Galio (2); Ornn (2); Pantheon (2); Ambessa (1); Azir (1); Jarvan IV (1); Kled (1); Nocturne (1); Poppy (1); Skarner (1); Xin Zhao (1); Zyra (1)'],['Braum (3); Rakan (3); Neeko (2); Xayah (2); Alistar (1); Corki (1); Jhin (1); LeBlanc (1); Nautilus (1); Poppy (1); Rell (1); Sivir (1); Skarner (1); Xin Zhao (1)'],['Alistar (2); Ezreal (2); Neeko (2); Sivir (2); Ahri (1); Ambessa (1); Azir (1); Bard (1); Braum (1); Corki (1); Ivern (1); Lucian (1); Nautilus (1); Poppy (1); Rakan (1); Xayah (1)'],['Alistar (3); Nautilus (2); Xayah (2); Bard (1); Braum (1); Corki (1); Ezreal (1); Jax (1); Kai’Sa (1); Lucian (1); Neeko (1); Poppy (1); Rakan (1); Rell (1); Trundle (1); Wukong (1)'],['Kai’Sa (4); Neeko (3); Alistar (2); Sivir (2); Braum (1); Draven (1); Nautilus (1); Orianna (1); Rell (1); Rumble (1); Ryze (1); Sylas (1); Yunara (1)'],['Alistar (6); Kai’Sa (3); Akali (1); Ambessa (1); Aurora (1); Bard (1); Corki (1); Jhin (1); Neeko (1); Rakan (1); Rell (1); Sivir (1); Wukong (1)'],['Corki (7); Rakan (6); Rell (3); Sivir (3); Bard (2); Braum (2); Lucian (2); Nautilus (2); Alistar (1); Annie (1); Brand (1); Ezreal (1); K’Sante (1); Kai’Sa (1); Leona (1); Neeko (1); Ornn (1); Poppy (1); Senna (1); Trundle (1); Xayah (1)'],['Jhin (4); Rell (4); Alistar (2); Kai’Sa (2); Sivir (2); Ahri (1); Ambessa (1); Bard (1); Leona (1); Poppy (1); Sylas (1)']`;
+
+// === NAME → DDragon ID
+const NAME_TO_ID = {
+  "Aurora":"Aurora","Varus":"Varus","Gwen":"Gwen","Pantheon":"Pantheon","Rumble":"Rumble","Yone":"Yone",
+  "Azir":"Azir","Nautilus":"Nautilus","Neeko":"Neeko","Trundle":"Trundle","Viego":"Viego","Yunara":"Yunara",
+  "Vi":"Vi","Taliyah":"Taliyah","Maokai":"Maokai","Poppy":"Poppy","Akali":"Akali","Xin Zhao":"XinZhao",
+  "Galio":"Galio","Jarvan IV":"JarvanIV","Skarner":"Skarner","Wukong":"MonkeyKing","Annie":"Annie",
+  "Jax":"Jax","Sion":"Sion","Ziggs":"Ziggs","Orianna":"Orianna","Corki":"Corki","Jayce":"Jayce",
+  "Jinx":"Jinx","Kai’Sa":"KaiSa","Kai'Sa":"KaiSa","Nocturne":"Nocturne","Viktor":"Viktor","Ryze":"Ryze",
+  "Ambessa":"Ambessa","Ornn":"Ornn","K’Sante":"KSante","K'Sante":"KSante","Rakan":"Rakan","Xayah":"Xayah",
+  "Alistar":"Alistar","Braum":"Braum","Rell":"Rell","Sivir":"Sivir","Ezreal":"Ezreal","Ahri":"Ahri",
+  "Bard":"Bard","Ivern":"Ivern","Lucian":"Lucian","Draven":"Draven","Sylas":"Sylas","Leona":"Leona",
+  "Jhin":"Jhin","Kled":"Kled","Zyra":"Zyra","Brand":"Brand","Senna":"Senna",
+  "Ashe":"Ashe",
+  "Cho'Gath":"Chogath",
+  "Blitzcrank":"Blitzcrank",
+  "Amumu":"Amumu"
+};
+
+const normalizeName = (s) => {
+  let t = String(s || '').replace(/’/g, "'").replace(/‘/g, "'");
+  t = t.split(' ').filter(Boolean).join(' ');
+  return t.trim();
+};
+const toChampionId = (name) => {
+  const norm = normalizeName(name);
+  const flat = norm.split(' ').join('');
+  if (norm === 'Wukong') return 'MonkeyKing';
+  return NAME_TO_ID[norm] || flat;
+};
+
+// === Parse G1 frequencies into PHASE_DATA
+const lines = rawData.trim().split("\n");
+const headers = lines[0].split(",");
+const values = lines[1].split(",").map((cell) => cell.trim());
+
+const PHASE_DATA = {};
+headers.forEach((header, i) => {
+  const raw = String(values[i] || "").split("[").join("").split("]").join("").split("'").join("");
+  const parts = raw.split(";").map((s) => s.trim()).filter(Boolean);
+  const bucket = {};
+  parts.forEach((str) => {
+    const open = str.lastIndexOf("(");
+    const close = str.lastIndexOf(")");
+    if (open === -1 || close === -1 || close <= open) return;
+    const name = str.slice(0, open).trim();
+    const id = toChampionId(name);
+    const freq = parseInt(str.slice(open + 1, close).trim(), 10);
+    if (id && !Number.isNaN(freq)) bucket[id] = freq;
+  });
+  PHASE_DATA[header] = bucket;
+});
+
+// === GAME 2 (paste your 2-line CSV into localStorage under key G2_CSV)
+// === GAME 2 CSV embedded (paste your 2-line CSV here). No UI paste, used only for Game 2
+function parsePhaseDataCSV_SAFE(text){
+  try{
+    // SAFE: explicit CR/LF sequences, no raw control chars
+    const clean = String(text || '').split('\r').join('');
+    const rows = clean.split('\n').filter(Boolean);
+    if(rows.length < 2) return null;
+    const headers = rows[0].split(',').map(h=>h.trim());
+    const values = rows[1].split(',').map(c=>c.trim());
+    const map = {};
+    headers.forEach((header,i)=>{
+      const raw = String(values[i] || '').split('[').join('').split(']').join('').split("'").join('');
+      const parts = raw.split(';').map(s=>s.trim()).filter(Boolean);
+      const bucket = {};
+      parts.forEach(str=>{
+        const open = str.lastIndexOf('(');
+        const close = str.lastIndexOf(')');
+        if(open===-1 || close===-1 || close<=open) return;
+        const name = str.slice(0, open).trim();
+        const id = toChampionId(name);
+        const freq = parseInt(str.slice(open+1, close).trim(), 10);
+        if(id && !Number.isNaN(freq)) bucket[id] = freq;
+      });
+      map[header] = bucket;
+    });
+    return map;
+  }catch(e){ console.error('CSV G2 parse error SAFE:', e); return null; }
+}
+// === GAME 2 CSV embedded (paste your 2-line CSV here). No UI paste, used only for Game 2
+const GAME2_CSV = `BB1,RB1,BB2,RB2,BB3,RB3,BP1,RP1-2,BP2-3,RP3,RB4,BB4,RB5,BB5,RP4,BP4-5,RP5
+Pantheon (3); Gwen (3); Poppy (2); Yone (2); Neeko (2); Varus (2); Rumble (1); Azir (1); Trundle (1); Vi (1); Ambessa (1); Orianna (1),Yunara (6); Pantheon (3); Varus (3); Yone (2); Gwen (2); Azir (1); Vi (1); Aurora (1); Rumble (1),Gwen (6); Varus (3); Maokai (2); Orianna (1); Neeko (1); Aurora (1); Azir (1); Akali (1); Poppy (1); Xayah (1); Nocturne (1); Taliyah (1); Annie (1),Yunara (6); Vi (3); Azir (2); Gwen (2); Poppy (2); Xin Zhao (2); Galio (1); Jarvan IV (1); Pantheon (1); Skarner (1); Varus (1); Wukong (1); Yone (1),Varus (4); Yunara (3); Taliyah (2); Azir (1); Galio (1); Neeko (1); Poppy (1); Rumble (1); Sion (1),Gwen (4); Pantheon (3); Sion (2); Yunara (2); Azir (1); Galio (1); Poppy (1); Rumble (1); Yone (1),Azir (3); Orianna (3); Wukong (3); Xin Zhao (2); Yunara (2); Rumble (1); Taliyah (1),Taliyah (6); Wukong (5); Rumble (4); Annie (3); Orianna (2); Xin Zhao (2); Corki (1); Jayce (1); Jinx (1); Kai’Sa (1); Nautilus (1); Nocturne (1); Sion (1); Varus (1); Vi (1); Viktor (1),Galio (3); Rumble (3); Sion (3); Ornn (2); Jarvan IV (2); Orianna (2); Skarner (2); Ambessa (1); Azir (1); Braum (1); Jhin (1); Nautilus (1); Poppy (1); Trundle (1); Xin Zhao (1); Ahri (1); Aurora (1); Gwen (1); K’Sante (1); Ryze (1),Sivir (3); Aurora (2); Ornn (2); Galio (1); Pantheon (1); Azir (1); Jarvan IV (1); Poppy (1); Skarner (1); Xin Zhao (1); Zyra (1),Braum (3); Rakan (3); Neeko (2); Xayah (2); Jhin (1); LeBlanc (1); Nautilus (1); Poppy (1); Sivir (1); Skarner (1); Xin Zhao (1),Alistar (2); Ezreal (2); Neeko (2); Sivir (2); Ahri (1); Azir (1); Bard (1); Braum (1); Corki (1); Ivern (1); Lucian (1); Nautilus (1); Poppy (1); Rakan (1); Xayah (1),Alistar (3); Nautilus (2); Xayah (2); Braum (1); Corki (1); Ezreal (1); Jax (1); Kai’Sa (1); Lucian (1); Neeko (1); Poppy (1); Rakan (1); Rell (1); Trundle (1); Wukong (1),Kai’Sa (4); Neeko (3); Alistar (2); Sivir (2); Braum (1); Draven (1); Nautilus (1); Orianna (1); Rell (1); Rumble (1); Ryze (1); Sylas (1); Yunara (1),Alistar (6); Kai’Sa (3); Akali (1); Ambessa (1); Aurora (1); Bard (1); Corki (1); Jhin (1); Neeko (1); Rakan (1); Rell (1); Sivir (1); Wukong (1),Corki (7); Rakan (6); Rell (3); Sivir (3); Bard (2); Braum (2); Lucian (2); Nautilus (2); Alistar (1); Annie (1); Brand (1); Ezreal (1); K’Sante (1); Kai’Sa (1); Leona (1); Neeko (1); Ornn (1); Poppy (1); Senna (1); Trundle (1); Xayah (1),Jhin (4); Rell (4); Alistar (2); Kai’Sa (2); Sivir (2); Ahri (1); Ambessa (1); Bard (1); Leona (1); Poppy (1); Sylas (1)`;
+const PHASE_DATA_G2 = GAME2_CSV && GAME2_CSV.trim().length ? parsePhaseDataCSV_SAFE(GAME2_CSV) : null;
+// === GAME 3 CSV embedded (from user)
+const GAME3_CSV = `BB1,RB1,BB2,RB2,BB3,RB3,BP1,RP1-2,BP2-3,RP3,RB4,BB4,RB5,BB5,RP4,BP4-5,RP5
+Varus (4); Pantheon (3); Gwen (3); Yone (3); Neeko (2); Rumble (2); Azir (1); Trundle (1); Viego (1),Yunara (7); Varus (4); Pantheon (3); Vi (2); Yone (2); Gwen (2); Azir (1),Gwen (7); Taliyah (3); Maokai (2); Aurora (2); Neeko (2); Poppy (2); Akali (1); Pantheon (1); Varus (1),Yunara (7); Azir (3); Pantheon (3); Gwen (2); Galio (1); Jarvan IV (1); Poppy (1); Skarner (1); Wukong (1),Yunara (3); Varus (3); Azir (2); Taliyah (2); Trundle (2); Annie (1); Aurora (1); Jax (1); Neeko (1); Poppy (1); Rumble (1); Sion (1),Pantheon (4); Gwen (3); Azir (2); Taliyah (2); Yunara (2); Annie (1); Galio (1); Wukong (1); Yone (1),Wukong (4); Azir (3); Varus (3); Yunara (2); Orianna (1); Pantheon (1); Rumble (1); Taliyah (1); Trundle (1); Xin Zhao (1),Rumble (8); Taliyah (5); Wukong (4); Annie (3); Orianna (2); Pantheon (2); Xin Zhao (2); Corki (1); Jayce (1); Jinx (1); Kai’Sa (1); Nautilus (1); Nocturne (1); Sion (1); Varus (1); Vi (1); Viktor (1),Galio (4); Gwen (4); Rumble (3); Sion (3); Ambessa (2); Jarvan IV (2); Orianna (2); Ornn (2); Skarner (2); Taliyah (2); Trundle (2); Xin Zhao (2); Ahri (1); Annie (1); Aurora (1); Azir (1); Braum (1); Jhin (1); K’Sante (1); Nautilus (1); Poppy (1); Ryze (1),Sivir (3); Ornn (2); Galio (2); Ambessa (2); Aurora (1); Azir (1); Jarvan IV (1); Kled (1); Nocturne (1); Poppy (1); Skarner (1); Xin Zhao (1),Braum (3); Rakan (3); Neeko (2); Xayah (2); Alistar (1); Corki (1); Jhin (1); Nautilus (1); Poppy (1); Rell (1); Sivir (1); Skarner (1),Alistar (2); Ezreal (2); Neeko (2); Sivir (2); Ahri (1); Ambessa (1); Azir (1); Bard (1); Braum (1); Corki (1); Lucian (1); Nautilus (1); Poppy (1); Rakan (1); Xayah (1),Alistar (3); Nautilus (2); Xayah (2); Bard (1); Braum (1); Corki (1); Ezreal (1); Jax (1); Kai’Sa (1); Lucian (1); Neeko (1); Poppy (1); Rakan (1); Rell (1); Trundle (1),Kai’Sa (4); Neeko (3); Alistar (2); Sivir (2); Braum (1); Draven (1); Nautilus (1); Orianna (1); Rell (1); Rumble (1); Ryze (1); Sylas (1); Yunara (1),Alistar (5); Kai’Sa (3); Akali (1); Ambessa (1); Aurora (1); Bard (1); Corki (1); Jhin (1); Neeko (1); Rakan (1); Rell (1); Sivir (1),Corki (6); Rakan (6); Rell (3); Sivir (3); Bard (2); Braum (2); Lucian (2); Nautilus (2); Alistar (1); Annie (1); Brand (1); Ezreal (1); K’Sante (1); Kai’Sa (1); Leona (1); Neeko (1); Ornn (1); Poppy (1); Senna (1); Trundle (1); Xayah (1),Jhin (3); Rell (3); Alistar (2); Kai’Sa (2); Sivir (2); Ahri (1); Bard (1); Leona (1); Poppy (1); Sylas (1)`;
+const PHASE_DATA_G3 = parsePhaseDataCSV_SAFE(GAME3_CSV);
+function collectAllowedIds(pd){
+  const s=new Set();
+  if(!pd) return s;
+  Object.values(pd).forEach((m)=>{ if(m) Object.entries(m).forEach(([id,f])=>{ if(f>0) s.add(id); }); });
+  return s;
+}
+
+// === Late games (G4/G5): aggregate best picks from G1+G2+G3 ignoring phase-specific bans
+const PHASE_KEYS = ['BB1','RB1','BB2','RB2','BB3','RB3','BP1','RP1-2','BP2-3','RP3','RB4','BB4','RB5','BB5','RP4','BP4-5','RP5'];
+function aggregateFreq(...pds){
+  const sum = {};
+  pds.forEach(pd=>{
+    if(!pd) return;
+    Object.values(pd).forEach(map=>{
+      if(!map) return;
+      Object.entries(map).forEach(([id,f])=>{ sum[id] = (sum[id]||0) + (f||0); });
+    });
+  });
+  return sum;
+}
+const LATE_FREQ = aggregateFreq(PHASE_DATA, PHASE_DATA_G2, PHASE_DATA_G3);
+const LATE_PD = (()=>{ const o={}; PHASE_KEYS.forEach(k=> o[k]=LATE_FREQ); return o; })();
+
+// === Roles
+const CHAMP_ROLES = new Map([
+  ['Galio',['MID','TOP']],
+  ['XinZhao',['JUNGLE']],
+  ['Kled',['TOP']],
+  ['LeBlanc',['MID']],
+  ['Ivern',['JUNGLE']],
+  ['Lucian',['ADC']],
+  ['Nocturne',['JUNGLE']],
+  ['Brand',['JUNGLE']],
+  ['Senna',['ADC']],
+  ['Yone',['MID','TOP']],
+  ['Viego',['JUNGLE']],
+  ['Trundle',['JUNGLE']],
+  ['Sivir',['ADC']],
+  ['Zyra',['SUPPORT','MID']],
+  ['Gragas',['TOP']],
+  ['Rumble',['TOP','JUNGLE','MID']],
+  ['Jayce',['TOP','MID']],
+  ['Akali',['MID']],
+  ['Sylas',['MID','TOP']],
+  ['Aatrox',['TOP']],
+  ['KSante',['TOP']],
+  ['Renekton',['TOP']],
+  ['Ornn',['TOP']],
+  ['Camille',['TOP']],
+  ['Jax',['TOP']],
+  ['Gwen',['TOP','JUNGLE']],
+  ['Sion',['TOP']],
+  ['Ambessa',['TOP']],
+  ['Sejuani',['JUNGLE']],
+  ['Amumu',['JUNGLE']],
+  ['MonkeyKing',['JUNGLE']],
+  ['Vi',['JUNGLE']],
+  ['LeeSin',['JUNGLE']],
+  ['JarvanIV',['JUNGLE']],
+  ['Maokai',['JUNGLE']],
+  ['Lillia',['JUNGLE','TOP']],
+  ['Poppy',['JUNGLE','TOP']],
+  ['Rell',['SUPPORT']],
+  ['Nautilus',['SUPPORT']],
+  ['Rakan',['SUPPORT']],
+  ['Leona',['SUPPORT']],
+  ['Thresh',['SUPPORT']],
+  ['Milio',['SUPPORT']],
+  ['Lulu',['SUPPORT']],
+  ['Nami',['SUPPORT']],
+  ['Braum',['SUPPORT']],
+  ['Alistar',['SUPPORT']],
+  ['Neeko',['SUPPORT']],
+  ['Orianna',['MID']],
+  ['Azir',['MID']],
+  ['Taliyah',['MID','JUNGLE']],
+  ['Ahri',['MID']],
+  ['Annie',['MID']],
+  ['Corki',['ADC']],
+  ['Ziggs',['MID','ADC']],
+  ['Ezreal',['ADC']],
+  ['KaiSa',['ADC']],
+  ['Jinx',['ADC']],
+  ['Aphelios',['ADC']],
+  ['Xayah',['ADC']],
+  ['Varus',['ADC']],
+  ['Kalista',['ADC']],
+  ['Yunara',['ADC']],
+  ['Jhin',['ADC']],
+  ['Skarner',['JUNGLE']],
+  ['Bard',['SUPPORT']],
+  ['Aurora',['TOP']],
+  ['Yorick',['TOP']],
+  ['Viktor',['MID']],
+  ['Ashe',['ADC']],
+  ['Blitzcrank',['SUPPORT']],
+  ['Chogath',['TOP']]
+]);
+const rolesOf = (id) => CHAMP_ROLES.get(id) || ROLE_INFER.get(id) || [];
+
+// === simple softmax pick
+const softmaxPick = (items, t = 0.6) => {
+  if (!items.length) return null;
+  const mx = Math.max(...items.map(x => x.s));
+  const exps = items.map(x => Math.exp((x.s - mx) / Math.max(0.12, t)));
+  const sum = exps.reduce((a, b) => a + b, 0);
+  let r = Math.random() * sum;
+  for (let i = 0; i < items.length; i++) { r -= exps[i]; if (r <= 0) return items[i].id; }
+  return items[0].id;
+};
+
+// === team needs
+const teamNeeds = (picks) => {
+  // Max matching (Kuhn) to assign unique roles to current picks
+  const ROLE_LIST = ['TOP','JUNGLE','MID','ADC','SUPPORT'];
+  const graph = picks.map(id => rolesOf(id).filter(r=> ROLE_LIST.includes(r)));
+  const match = {}; // role -> pickIndex
+  function dfs(u, seen){
+    const roles = graph[u] || [];
+    for (const r of roles){
+      if (seen.has(r)) continue;
+      seen.add(r);
+      if (match[r]===undefined || dfs(match[r], seen)) { match[r]=u; return true; }
+    }
+    return false;
+  }
+  for(let u=0; u<graph.length; u++){ dfs(u, new Set()); }
+  const covered = new Set(Object.keys(match));
+  return {
+    TOP: !covered.has('TOP'),
+    JUNGLE: !covered.has('JUNGLE'),
+    MID: !covered.has('MID'),
+    ADC: !covered.has('ADC'),
+    SUPPORT: !covered.has('SUPPORT')
+  };
+};
+
+// === evaluation (with Orianna/Azir > Annie preference baked into AI only)
+const AD = new Set(["Aatrox","Jayce","Varus","Ashe","Draven","Lucian","Jinx","Vayne","Tristana","Ezreal","Caitlyn","Renekton","LeeSin","RekSai","Vi","MonkeyKing","Olaf","XinZhao","JarvanIV","Nocturne","Darius","Camille","Fiora","Irelia","Yasuo","Yone","Samira","Aphelios","Sivir","Xayah","KaiSa","KogMaw"]);
+const AP = new Set(["Azir","Ryze","Veigar","Kassadin","Kayle","Orianna","Ziggs","Xerath","Zoe","Lux","Ahri","Viktor","Syndra","Annie","Cassiopeia","Lissandra","Neeko","Taliyah","Gragas","Elise","Nidalee","Evelynn","Karthus","Rumble","Vladimir","Anivia","Akali","Malzahar","Velkoz"]);
+const ENGAGE = new Set(['Malphite','Sejuani','Nautilus','Rakan','MonkeyKing','Ornn','JarvanIV','Leona','Maokai','Rell','Vi']);
+const FRONT = new Set(['Ornn','Sion','Maokai','Nautilus','Leona','Sejuani','Shen','Malphite','Rell','TahmKench']);
+const POKE = new Set(['Jayce','Ziggs','Varus','Ashe','Ezreal','Corki','Xerath']);
+const CATCH = new Set(['Thresh','Blitzcrank','Pyke','Nautilus','Rakan','Ahri','Ashe','Sejuani','Elise','Vi']);
+
+const SYNERGY_PAIRS = [["Orianna","MonkeyKing"],["Rakan","Xayah"],["Nautilus","KaiSa"],["Leona","Jinx"]];
+// Mid lane preferences (applies G1 & G2): Orianna > Azir > Annie > Ahri
+const MID_PRIORITIES = new Map([["Azir",1.4],["Orianna",1.2],["Taliyah",0.8],["Annie",0.2],["Galio",0.1],["Ahri",-0.6]]);
+// Champs the AI should NEVER pick (but it may still BAN them). Requested: Brand not competitively picked as support.
+const AI_NEVER_PICK = new Set(["Zyra","Senna","Akshan","Anivia","Qiyana","Belveth","Briar","Brand"]);
+
+function evaluateDraft(draft){
+  function scoreTeam(picks){
+    let engage=0,front=0,poke=0,catchup=0,ad=0,ap=0, synergy=0;
+    picks.forEach(id=>{ if(ENGAGE.has(id))engage++; if(FRONT.has(id))front++; if(POKE.has(id))poke++; if(CATCH.has(id))catchup++; if(AD.has(id))ad++; if(AP.has(id))ap++; });
+    picks.forEach(a=>picks.forEach(b=>{ if(a!==b && SYNERGY_PAIRS.some(p=>p.includes(a)&&p.includes(b))) synergy+=0.5; }));
+    return {engage,front,poke,catchup,ad,ap,synergy};
+  }
+  const b=scoreTeam(draft.blue.picks); const r=scoreTeam(draft.red.picks);
+  const weight=(m)=> m.engage*1.5+m.front*1.4+m.poke*1.2+m.catchup*1.3+m.ad*1.1+m.ap*1.1+m.synergy*2;
+  const bScore=weight(b), rScore=weight(r);
+  const winner=bScore>rScore? 'BLUE' : rScore>bScore? 'RED' : 'Egalite';
+  return { winner, blue:b, red:r, bScore, rScore };
+}
+
+// === AI choice
+function aiChoose({ kind, turnSide, champs, taken, draft, phaseIdx, step, forbidden, phaseData, fallbackPhaseData, allowSet, fallbackAllowSet, fallbackPhaseData2, fallbackAllowSet2, lateGames, hardAllowSet, gameIdx }) {
+  forbidden = forbidden || new Set();
+  const team = turnSide === 'BLUE' ? 'blue' : 'red';
+  const allies = draft[team].picks;
+  const foes = draft[team==='blue'?'red':'blue'].picks;
+  const needs = teamNeeds(allies);
+  const foeNeeds = teamNeeds(foes);
+  const pool = champs
+    .filter(c=> !taken.has(c.id) && !forbidden.has(c.id))
+    .filter(c=> kind==='ban' || !AI_NEVER_PICK.has(c.id));
+
+  const phaseKey = (()=>{ const p=phaseIdx, s=step;
+    if(p===0) return ['BB1','RB1','BB2','RB2','BB3','RB3'][s];
+    if(p===1) return ['BP1','RP1-2','RP1-2','BP2-3','BP2-3','RP3'][s];
+    if(p===2) return ['RB4','BB4','RB5','BB5'][s];
+    if(p===3) return ['RP4','BP4-5','BP4-5','RP5'][s];
+    return null; })();
+
+  function scoreList(freqSrc, allow){
+    const freqMap = (phaseKey && freqSrc && freqSrc[phaseKey]) ? freqSrc[phaseKey] : {};
+    const hasFreq = !!(phaseKey && freqSrc && Object.keys(freqSrc).length>0);
+
+    if (kind === 'ban'){
+      const scored = pool.map(c=>{
+        let score=0; const roles=rolesOf(c.id);
+        // Never ban these requests
+        if (c.id==='Elise' || c.id==='Tryndamere') return {id:c.id,s:-999};
+        if (lateGames && AI_NEVER_PICK.has(c.id)) return {id:c.id,s:-999};
+        if (lateGames && roles.length===1){ const r0=roles[0]; if (!foeNeeds[r0]) return {id:c.id,s:-999}; }
+        if (allow && !allow.has(c.id)) return {id:c.id,s:-999};
+        if (roles.every(r=>!foeNeeds[r])) { score-=4.0; if (hasFreq) return {id:c.id,s:-999}; }
+        if (roles.some(r=>foeNeeds[r])) score+=0.6;
+        const rawScore = freqMap[c.id]||0; if (hasFreq && rawScore===0) return {id:c.id,s:-999}; score += rawScore*2.0;
+        if (lateGames && roles.some(r=> needs[r]) && rawScore>=2) score -= 2.2;
+        if (phaseIdx===0 && roles.includes('SUPPORT') && rawScore<3) score-=0.8;
+        if (roles.includes('MID')) score += (MID_PRIORITIES.get(c.id)||0);
+        return {id:c.id, s: score+Math.random()*0.1};
+      }).filter(x=>x.s>-5).sort((a,b)=>b.s-a.s);
+      return { list: scored.slice(0,6), hasFreq };
+    }
+
+    let candidates = pool;
+    const missingRoles = Object.entries(needs).filter(([_,v])=>v).map(([k])=>k);
+    if (missingRoles.length){
+      const cover = candidates.filter(c=> rolesOf(c.id).some(r=> missingRoles.includes(r)));
+      if (cover.length) candidates = cover; // priorité stricte aux rôles manquants
+    }
+    const anyMissing = Object.values(needs).some(Boolean);
+    candidates = candidates.filter(c=>{
+      const r = rolesOf(c.id);
+      if (anyMissing && !r.some(ro=> needs[ro])) return false; // STRICT: un pick doit couvrir un rôle manquant tant qu'il en manque
+      return true;
+    });
+
+    const adPicks = allies.filter(a=> AD.has(a));
+    const apPicks = allies.filter(a=> AP.has(a));
+    const isAdHeavy = adPicks.length>=2; const isApHeavy = apPicks.length>=2;
+    const scored = candidates.map(c=>{
+      let score=0;
+      if (allow && !allow.has(c.id)) return {id:c.id, s:-999};
+      const rawScore=freqMap[c.id]||0; if (hasFreq && rawScore===0) return {id:c.id,s:-999}; score+=rawScore*1.2;
+      if (rolesOf(c.id).some(r=> needs[r])) score+=0.8; if (phaseKey==='BP1' && c.id==='MonkeyKing') score+=1.5;
+      if (isAdHeavy && AP.has(c.id)) score+=0.6; if (isApHeavy && AD.has(c.id)) score+=0.6;
+      if (rolesOf(c.id).includes('MID')) score += (MID_PRIORITIES.get(c.id)||0);
+      // Combos & counters
+      if (allies.includes('MonkeyKing') && c.id==='Orianna') score += 1.2; // Wukong + Orianna
+      if (allies.includes('Nocturne') && c.id==='Orianna') score += 0.9;   // Nocturne + Orianna
+      if (allies.includes('Corki') && (c.id==='Rakan' || c.id==='Bard')) score += 0.8; // Corki + Rakan/Bard
+      if (allies.includes('Jhin') && c.id==='Alistar') score += 0.8;      // Jhin + Alistar
+      if (c.id==='Ivern'){
+        const hasYone = allies.includes('Yone');
+        const carryADC = allies.some(a=> ['Jinx','Aphelios','KaiSa','Lucian','Varus','Xayah'].includes(a));
+        const hasAzir = allies.includes('Azir');
+        if (hasYone || carryADC || hasAzir) score += 1.0; else score -= 2.2;
+      }
+      if (needs.MID && c.id==='Azir') score += 2.5; // Azir prio pick when open
+      // Fill botlane late if still missing
+      if (phaseIdx===3){ if (needs.ADC && rolesOf(c.id).includes('ADC')) score += 1.2; if (needs.SUPPORT && rolesOf(c.id).includes('SUPPORT')) score += 1.2; }
+      // Role-specific constraints
+      if (c.id==='Maokai' && !needs.JUNGLE && (needs.TOP || needs.SUPPORT)) score -= 0.6; // mostly jungle
+      if (c.id==='Galio' && needs.TOP && !foes.includes('Rumble')) score -= 1.2; // Galio top only vs Rumble
+      if (c.id==='Sylas'){
+        if (needs.TOP && !foes.includes('Malphite')) score -= 1.0; // Sylas top only vs Malphite
+        if (needs.TOP && foes.includes('Malphite')) score += 1.0;
+      }
+      if (foes.includes('Jayce') && c.id==='Yorick') score += 1.1;
+      if (foes.includes('Rumble') && c.id==='Galio') score += 1.0; // Galio bon contre Rumble
+      if (phaseKey==='BP1' && c.id==='Thresh') score -= 1.2; // Thresh n'est pas un first pick
+      // Wukong + Orianna combo boost
+      if (allies.includes('MonkeyKing') && c.id==='Orianna') score += 1.2;
+      if (needs.MID && c.id==='Azir') score += 2.5; // Azir prio pick when open
+      // Prefer filling botlane late if still missing
+      if (phaseIdx===3){ if (needs.ADC && rolesOf(c.id).includes('ADC')) score += 1.1; if (needs.SUPPORT && rolesOf(c.id).includes('SUPPORT')) score += 1.1; }
+      // Maokai mostly jungle: avoid taking him for TOP/SUPPORT unless jungle is missing
+      if (c.id==='Maokai' && !needs.JUNGLE && (needs.TOP || needs.SUPPORT)) score -= 0.6;
+      if (foes.includes('Jayce') && c.id==='Yorick') score += 1.1;
+      if (foes.includes('Rumble') && c.id==='Galio') score += 1.0; // Galio bon contre Rumble
+      if (phaseKey==='BP1' && c.id==='Thresh') score -= 1.2; // Thresh n'est pas un first pick
+      if (c.id==='Ivern'){
+        const hasYone = allies.includes('Yone');
+        const carryADC = allies.some(a=> ['Jinx','Aphelios','KaiSa','Lucian','Varus','Xayah'].includes(a));
+        if (hasYone || carryADC) score += 0.9; else score -= 2.2; // Ivern seulement si compo carry
+      }
+      return {id:c.id, s: score+Math.random()*0.1};
+    }).filter(x=>x.s>-5).sort((a,b)=>b.s-a.s);
+    return { list: scored.slice(0,5), hasFreq };
+  }
+
+  const primary = scoreList(phaseData, allowSet);
+  let pickId = primary.list.length? softmaxPick(primary.list, kind==='ban'?0.7:0.6) : null;
+
+  // Enforce 1 champion per role and table constraints before any fallback
+  if (kind==='pick'){
+    const missingRoles = Object.entries(needs).filter(([_,v])=>v).map(([k])=>k);
+    const anyMissing = missingRoles.length>0;
+    const okRole = (id)=> !anyMissing || rolesOf(id).some(r=> missingRoles.includes(r));
+    const okAllow = (id)=> !allowSet || allowSet.has(id);
+    const okHard  = (id)=> !hardAllowSet || hardAllowSet.has(id);
+    if (pickId && (!okRole(pickId) || !okAllow(pickId) || !okHard(pickId))){
+      const alt = primary.list.find(it=> okRole(it.id) && okAllow(it.id) && okHard(it.id));
+      if (alt) pickId = alt.id; else pickId = null;
+    }
+  }
+
+  const topScore = primary.list.length? primary.list[0].s : -999;
+  const needCoverage = Object.values(needs).some(v=>v);
+  const threshold = needCoverage? 0.4 : 0.2;
+  const shouldFallback = (!!fallbackPhaseData) && (primary.list.length===0 || (primary.hasFreq && topScore<threshold));
+
+  if (!pickId && shouldFallback){
+    const fb = scoreList(fallbackPhaseData);
+    if (fb.list.length) {
+      let list = fb.list;
+      if (fallbackAllowSet && fallbackAllowSet.size) list = list.filter(it=> fallbackAllowSet.has(it.id));
+      if (list.length) pickId = softmaxPick(list, kind==='ban'?0.7:0.6);
+    }
+  }
+  if (!pickId && fallbackPhaseData2){
+    const fb2 = scoreList(fallbackPhaseData2);
+    if (fb2.list.length){
+      let list2 = fb2.list;
+      if (fallbackAllowSet2 && fallbackAllowSet2.size) list2 = list2.filter(it=> fallbackAllowSet2.has(it.id));
+      if (list2.length) pickId = softmaxPick(list2, kind==='ban'?0.7:0.6);
+    }
+  }
+  if (!pickId) {
+    if (kind==='pick') {
+      const missing = Object.entries(needs).filter(([_,v])=>v).map(([k])=>k);
+      let cands = pool.filter(c=> missing.length? rolesOf(c.id).some(r=> missing.includes(r)) : true);
+      if (allowSet && allowSet.size) cands = cands.filter(c=> allowSet.has(c.id));
+      if (hardAllowSet){ const strict = cands.filter(c=> hardAllowSet.has(c.id)); if (strict.length) cands = strict; }
+      if (!cands.length) {
+        cands = pool;
+        if (hardAllowSet){ const strict2 = cands.filter(c=> hardAllowSet.has(c.id)); if (strict2.length) cands = strict2; }
+      }
+      pickId = cands[0]?.id || pool[0]?.id || null;
+    } else {
+      const phaseKey2 = (()=>{ const p=phaseIdx, s=step; if(p===0) return ['BB1','RB1','BB2','RB2','BB3','RB3'][s]; if(p===1) return ['BP1','RP1-2','RP1-2','BP2-3','BP2-3','RP3'][s]; if(p===2) return ['RB4','BB4','RB5','BB5'][s]; if(p===3) return ['RP4','BP4-5','BP4-5','RP5'][s]; return null; })();
+      const freqMapA = (phaseKey2 && phaseData && phaseData[phaseKey2]) ? phaseData[phaseKey2] : {};
+      const freqMapB = (phaseKey2 && fallbackPhaseData && fallbackPhaseData[phaseKey2]) ? fallbackPhaseData[phaseKey2] : {};
+      let best = null, bestScore = -1;
+      pool.forEach(c=>{
+        if (allowSet && allowSet.size && !allowSet.has(c.id)) return;
+        const fs = (freqMapA[c.id]||0) + (freqMapB[c.id]||0);
+        if (fs>bestScore){ bestScore=fs; best=c.id; }
+      });
+      pickId = best || (pool[0]?.id || null);
+    }
+  }
+
+  return pickId;
+}
+
+// ==========================
+// App
+// ==========================
+export default function App(){
+  
+  const [showHome,setShowHome]=useState(true);
+  const [seriesLen,setSeriesLen]=useState(3);
+  const [gameIdx,setGameIdx]=useState(0);
+  const [usedChamps,setUsedChamps]=useState(new Set()); // fearless
+  const [history,setHistory]=useState([]); // [{blue:{picks:[]}, red:{picks:[]}}]
+  const [score,setScore]=useState({blue:0,red:0});
+  const [evaluation,setEvaluation]=useState(null);
+const [linkSide,setLinkSide]=useState(null); // 'BLUE' or 'RED' when opened from a link
+const [initialSnap,setInitialSnap]=useState(null);
+const [showResult,setShowResult]=useState(false);
+const [version,setVersion]=useState('');
+const [champs,setChamps]=useState([]);
+const [resetNonce,setResetNonce]=useState(0);
+
+useEffect(()=>{ (async()=>{
+    try{
+      const versions = await fetch("https://ddragon.leagueoflegends.com/api/versions.json").then(r=>r.json());
+      const v = versions[0]; setVersion(v);
+      const data = await fetch(`https://ddragon.leagueoflegends.com/cdn/${v}/data/en_US/champion.json`).then(r=>r.json());
+      const list = Object.values(data.data).map(c=>({id:c.id,name:c.name,tags:c.tags||[]})).sort((a,b)=> a.name.localeCompare(b.name));
+      setChamps(list);
+      const map = new Map();
+      list.forEach(ch=>{ if(!CHAMP_ROLES.has(ch.id)){ const ir = inferRolesFromTags(ch.tags); if(ir.length) map.set(ch.id, ir); } });
+      ROLE_INFER = map;
+    }catch(e){ console.error('ddragon load error', e); }
+  })(); },[]);
+
+// Parse URL for local 1v1 link state
+useEffect(()=>{
+  try{
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get('mode')==='local'){
+      setShowHome(false);
+      const sideParam = sp.get('side');
+      setLinkSide(sideParam==='RED' ? 'RED' : 'BLUE');
+      const enc = sp.get('state');
+      if (enc){
+        const obj = b64urlDecode(enc);
+        if (obj.seriesLen) setSeriesLen(obj.seriesLen);
+        if (Number.isInteger(obj.gameIdx)) setGameIdx(obj.gameIdx);
+        if (obj.score) setScore(obj.score);
+        if (obj.history) setHistory(obj.history);
+        if (obj.usedChamps) setUsedChamps(new Set(obj.usedChamps));
+        setInitialSnap({ draft: obj.draft || {blue:{bans:[],picks:[]}, red:{bans:[],picks:[]}}, phaseIdx: obj.phaseIdx||0, step: obj.step||0 });
+      }
+    }
+  }catch(e){ console.warn('URL state parse error', e); }
+},[]);
+
+  const forbidden = useMemo(()=>{ const s=new Set(usedChamps); history.forEach(h=>{ (h.blue.picks||[]).forEach(id=>s.add(id)); (h.red.picks||[]).forEach(id=>s.add(id)); }); return s; }, [usedChamps, history]);
+
+  const start=()=>{ setShowHome(false); setGameIdx(0); setUsedChamps(new Set()); setHistory([]); setScore({blue:0,red:0}); setShowResult(false); setEvaluation(null); };
+
+  const onDraftEnd = (draft)=>{
+    const ev = evaluateDraft(draft); setEvaluation(ev); setShowResult(true);
+    setHistory(h=> [...h, { blue:{picks:[...draft.blue.picks]}, red:{picks:[...draft.red.picks]} }]);
+    if (ev.winner==='BLUE') setScore(s=>({...s, blue:s.blue+1})); else if (ev.winner==='RED') setScore(s=>({...s, red:s.red+1}));
+  };
+
+  
+
+  const nextGame = ()=>{
+    if (gameIdx+1>=seriesLen) return;
+    setUsedChamps(s=>{ const n=new Set(s); // accumulate anyway (redundant with forbidden)
+      const last = history[history.length-1]; if(last){ last.blue.picks.forEach(id=>n.add(id)); last.red.picks.forEach(id=>n.add(id)); }
+      return n; });
+    setGameIdx(g=>g+1); setShowResult(false); setEvaluation(null);
+  };
+
+  const resetSeries=()=>{ setScore({blue:0,red:0}); setHistory([]); setUsedChamps(new Set()); setGameIdx(0); setShowResult(false); setEvaluation(null); setShowHome(false); setResetNonce(n=>n+1); };
+
+const buildShareURL=(snap, receiverSide)=>{
+  const stateObj={ seriesLen, gameIdx, draft:snap.draft, phaseIdx:snap.phaseIdx, step:snap.step, history, score, usedChamps:[...usedChamps] };
+  const enc=b64urlEncode(stateObj);
+  const url=`${window.location.origin}${window.location.pathname}?mode=local&side=${receiverSide}&state=${enc}`;
+  if (navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(url).then(()=> alert('Lien copié ✔')).catch(()=>{ window.prompt('Copiez ce lien :', url); }); }
+  else { window.prompt('Copiez ce lien :', url); }
+};
+
+  const ICON = (id)=> version? `https://ddragon.leagueoflegends.com/cdn/${version}/img/champion/${id}.png` : '';
+
+  return (
+    <div className="relative min-h-screen text-slate-100 overflow-hidden">
+      <div className="fixed inset-0 -z-10 bg-center bg-cover" style={{ backgroundImage:`url(${LOL_BG_URL})`, filter:'blur(12px)', transform:'scale(1.06)' }} />
+      <div className="fixed inset-0 -z-10" style={{ backgroundImage:"linear-gradient(135deg, #0b1524 0%, #0a0f1c 100%)" }} />
+      <Styles />
+
+      {/* Fixed top bar with fearless matrix & score */}
+      <header className="fixed top-0 left-0 right-0 z-40 backdrop-blur bg-slate-900/85 border-b border-white/10 p-3">
+        <div className="flex items-center justify-between gap-3">
+          <FearlessMatrix side="BLUE" ICON={ICON} history={history} />
+          <div className="flex-1 text-center">
+            <div className="text-xl font-bold">Train Draft</div>
+            <div className="text-sm">Game {gameIdx+1}/{seriesLen}</div>
+            <div className="text-lg font-semibold"><span className="text-blue-400">BLUE {score.blue}</span> - <span className="text-red-400">{score.red} RED</span></div>
+          </div>
+          <FearlessMatrix side="RED" ICON={ICON} history={history} />
+        </div>
+        <div className="mt-2 flex gap-2 justify-center">
+          <button className="btn-lol btn-shine" onClick={()=>setShowHome(h=>!h)}>{showHome? '▶️ Lancer' : '🏠 Accueil'}</button>
+          <button className="btn-lol btn-outline" onClick={resetSeries}>↩️ Réinitialiser 0-0</button>
+          
+                  </div>
+      </header>
+
+      {showHome ? (
+        <div className="grid place-items-center min-h-screen p-6">
+          <div className="panel-lol p-6 max-w-xl w-full animate-popIn mt-28">
+            <div className="title-lol mb-4">
+              <span className="rule"></span>
+              <span>TRAIN DRAFT</span>
+              <span className="rule"></span>
+            </div>
+            <p className="text-slate-300/90">Choisis ton format. <b>Fearless draft</b> activé.</p>
+            <div className="flex gap-2 mt-3">
+              <button className={`btn-lol ${seriesLen===3?'btn-blue':''}`} onClick={()=>setSeriesLen(3)}>3 games</button>
+              <button className={`btn-lol ${seriesLen===5?'btn-red':''}`} onClick={()=>setSeriesLen(5)}>5 games</button>
+            </div>
+            <div className="pt-4 flex gap-2 justify-end">
+              <button className="btn-lol btn-shine" onClick={()=>setShowHome(false)}>Commencer</button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <Draft key={`${gameIdx}-${resetNonce}`}
+          seriesLen={seriesLen}
+          gameIdx={gameIdx}
+          champs={champs}
+          ICON={ICON}
+          forbidden={forbidden}
+          usedChamps={usedChamps}
+          setUsedChamps={setUsedChamps}
+          onDraftEnd={onDraftEnd}
+          urlSide={linkSide}
+          initialSnapshot={initialSnap}
+          onShareRequest={(snap, toSide)=> buildShareURL(snap, toSide)}
+        />
+      )}
+
+      {showResult && evaluation && (
+        <ResultModal evaluation={evaluation} onClose={()=>setShowResult(false)} onNext={nextGame} canNext={gameIdx+1<seriesLen} />
+      )}
+
+      {/* Floating next button if modal is closed */}
+      {!showResult && evaluation && gameIdx+1<seriesLen && (
+        <button className="fixed bottom-4 right-4 btn-cta" style={{ '--cta-from':'#10b981', '--cta-to':'#059669' }} onClick={nextGame}>Passer à la game {gameIdx+2}</button>
+      )}
+    </div>
+  );
+}
+
+function Draft({ seriesLen, gameIdx, champs, ICON, forbidden, usedChamps, setUsedChamps, onDraftEnd, urlSide, initialSnapshot, onShareRequest }){
+  const [mode,setMode]=useState(urlSide? 'local' : 'ai');
+  const [side,setSide]=useState('BLUE'); // your controlled side in AI mode
+  const [viewSide,setViewSide]=useState(urlSide || 'BLUE'); // which side you play/view in local link mode
+  const [tab,setTab]=useState('ALL');
+  const [q,setQ]=useState('');
+  const [phaseIdx,setP]=useState(initialSnapshot?.phaseIdx || 0);
+  const [step,setS]=useState(initialSnapshot?.step || 0);
+  const [draft,setDraft]=useState(initialSnapshot?.draft || {blue:{bans:[],picks:[]},red:{bans:[],picks:[]}});
+  const [timer,setTimer]=useState(30);
+  const [ended,setEnded]=useState(false);
+  const [pending,setPending]=useState(null);
+
+  const taken = useMemo(()=> new Set([...draft.blue.bans, ...draft.red.bans, ...draft.blue.picks, ...draft.red.picks]), [draft]);
+  const chosenPhaseData = (gameIdx>=3) ? (LATE_PD || {}) : (gameIdx===2 ? (PHASE_DATA_G3 || {}) : (gameIdx===1 ? (PHASE_DATA_G2 || {}) : PHASE_DATA));
+  const allowedG1 = React.useMemo(()=> collectAllowedIds(PHASE_DATA), []);
+  const allowedG2 = React.useMemo(()=> collectAllowedIds(PHASE_DATA_G2), []);
+  const allowedG3 = React.useMemo(()=> collectAllowedIds(PHASE_DATA_G3), []);
+  const allowedLATE = React.useMemo(()=> new Set([...(allowedG1||new Set()), ...(allowedG2||new Set()), ...(allowedG3||new Set())]), [allowedG1, allowedG2, allowedG3])
+
+  useEffect(()=>{ if(timer>0 && !ended){ const i=setInterval(()=> setTimer(t=> Math.max(0,t-1)), 1000); return ()=>clearInterval(i); } },[timer,ended]);
+  useEffect(()=> setTimer(30),[phaseIdx,step]);
+
+  const phase = PHASES[phaseIdx];
+  const turn = phase?.turns[step] || null;
+  const myTurn = mode==='local' ? (turn===viewSide) : (turn===side);
+  const finished = (phaseIdx===PHASES.length-1) && (step>=PHASES[PHASES.length-1].turns.length);  // AI plays only if it's AI side, and timer > 0
+  useEffect(()=>{
+    if (ended || mode!=='ai' || !turn || !champs.length) return;
+    const aiSide = side==='BLUE' ? 'RED' : 'BLUE';
+    if (turn!==aiSide) return;
+    const to = setTimeout(()=>{
+      const id = aiChoose({
+        kind: phase.kind,
+        turnSide: turn,
+        champs, taken, draft, phaseIdx, step, forbidden,
+        phaseData: chosenPhaseData,
+        allowSet: (gameIdx>=3 ? (allowedLATE && allowedLATE.size?allowedLATE:null)
+                 : gameIdx===2 ? (allowedG3 && allowedG3.size?allowedG3:null)
+                 : gameIdx===1 ? (allowedG2 && allowedG2.size?allowedG2:null)
+                 : null),
+        // Game 3 fallback: use G2 then G1 if G3 can't fill roles
+        fallbackPhaseData: (gameIdx>=3 ? PHASE_DATA_G2 : gameIdx===2 ? PHASE_DATA_G2 : gameIdx===1 ? PHASE_DATA : null),
+        fallbackAllowSet:  (gameIdx>=3 ? (allowedG2 && allowedG2.size?allowedG2:null) : gameIdx===2 ? (allowedG2 && allowedG2.size?allowedG2:null) : gameIdx===1 ? (allowedG1 && allowedG1.size?allowedG1:null) : null),
+        fallbackPhaseData2: (gameIdx>=3 ? PHASE_DATA : gameIdx===2 ? PHASE_DATA : null),
+        fallbackAllowSet2:  (gameIdx>=3 ? (allowedG1 && allowedG1.size?allowedG1:null) : gameIdx===2 ? (allowedG1 && allowedG1.size?allowedG1:null) : null),
+        lateGames: (gameIdx>=3),
+        hardAllowSet: (gameIdx>=3 ? allowedLATE : gameIdx===2 ? allowedG3 : null),
+        gameIdx
+      });
+      let pickId = id;
+      const action = phase.kind==='ban' ? 'ban' : 'pick';
+
+      // Ensure role coverage; try to correct bad picks before applyAction
+      if (action==='pick'){
+        const team = turn==='BLUE' ? 'blue' : 'red';
+        const miss = Object.entries(teamNeeds(draft[team].picks)).filter(([_,v])=>v).map(([k])=>k);
+        const covers = (cid)=> rolesOf(cid).some(r=> miss.includes(r));
+        const allowCur = (gameIdx>=3 ? allowedLATE
+                       : gameIdx===2 ? allowedG3
+                       : gameIdx===1 ? allowedG2
+                       : allowedG1);
+        if (miss.length && (!pickId || !covers(pickId))){
+          let poolA = champs.filter(c=> !taken.has(c.id) && !forbidden.has(c.id) && covers(c.id));
+          if (allowCur && allowCur.size) poolA = poolA.filter(c=> allowCur.has(c.id));
+          if (gameIdx===2 && !poolA.length){
+            let p2 = champs.filter(c=> !taken.has(c.id) && !forbidden.has(c.id) && covers(c.id) && (allowedG2?.has(c.id)));
+            if (p2.length) poolA = p2; else {
+              let p1 = champs.filter(c=> !taken.has(c.id) && !forbidden.has(c.id) && covers(c.id) && (allowedG1?.has(c.id)));
+              if (p1.length) poolA = p1;
+            }
+          }
+          pickId = poolA[0]?.id || null;
+        }
+      }
+
+      // Final ultra-fallback if still nothing
+      if (!pickId){
+        const team = turn==='BLUE' ? 'blue' : 'red';
+        const needRoles = Object.entries(teamNeeds(draft[team].picks)).filter(([_,v])=>v).map(([k])=>k);
+        const cover = champs.find(c=> !taken.has(c.id) && !forbidden.has(c.id) && rolesOf(c.id).some(r=> needRoles.includes(r)));
+        const any = cover || champs.find(c=> !taken.has(c.id) && !forbidden.has(c.id));
+        if (any) pickId = any.id;
+      }
+
+      if (pickId) applyAction(pickId, action, true);
+    }, 600);
+    return ()=> clearTimeout(to);
+  }, [ended, mode, turn, champs, side, phase?.kind, taken, draft, phaseIdx, step, forbidden, chosenPhaseData, gameIdx, allowedG1, allowedG2, allowedG3, allowedLATE]);
+
+  function next(){
+    const lastPhase = PHASES.length-1;
+    const lastTurnIdx = PHASES[lastPhase].turns.length-1;
+    if (phaseIdx===lastPhase && step>=lastTurnIdx){ setEnded(true); onDraftEnd(draft); return; }
+    if (step+1 < PHASES[phaseIdx].turns.length) setS(step+1); else { setP(phaseIdx+1); setS(0); }
+  }
+
+  function applyAction(id, action, force=false){
+    // Allow locking/banning even when timer is 0s
+    if(!turn || ended) return;
+    if (forbidden.has(id)) return; // Fearless: cannot reuse picks from previous games
+    if (action==='pick' && phase.kind!=='pick') return;
+    if (action==='ban'  && phase.kind!=='ban')  return;
+    const team = turn.toLowerCase();
+    const isFinalMove = (phaseIdx===PHASES.length-1) && (step >= PHASES[PHASES.length-1].turns.length-1);
+    setDraft(d=>{
+      const n={ blue:{bans:[...d.blue.bans],picks:[...d.blue.picks]}, red:{bans:[...d.red.bans],picks:[...d.red.picks]} };
+      const arr = action==='ban' ? n[team].bans : n[team].picks;
+      if (action==='pick'){
+        const missRoles = Object.entries(teamNeeds(n[team].picks)).filter(([_,v])=>v).map(([k])=>k);
+        if (missRoles.length && !rolesOf(id).some(r=> missRoles.includes(r))) return d;
+      }
+      arr.push(id);
+      if (isFinalMove){ setEnded(true); onDraftEnd(n); }
+      return n;
+    });
+    setPending(null);
+    if (!isFinalMove) next();
+  }
+
+  const avail = useMemo(()=> champs.filter(c=> !taken.has(c.id) && !forbidden.has(c.id) && (tab==='ALL' || rolesOf(c.id).includes(tab)) && c.name.toLowerCase().includes(q.toLowerCase())), [champs,taken,forbidden,q,tab]);
+
+  return (
+    <>
+      <div className="max-w-7xl mx-auto p-6 space-y-4 mt-32 pb-48">
+        <div className="text-center text-4xl font-bold">{timer}s</div>
+        <div className="text-center text-xl">CHOISISSEZ VOTRE CHAMPION !</div>
+
+        {/* Controls: side & mode */}
+        <div className="flex gap-2 justify-center">
+          <button className="btn-lol btn-shine" onClick={()=> setMode(m=> m==='ai' ? 'local' : 'ai')}>
+            {mode==='ai' ? '🤖 vs IA' : '👥 1v1 (lien)'}
+          </button>
+          {mode==='ai' ? (
+            <button className={`btn-lol ${side==='BLUE'?'btn-blue':'btn-red'}`} onClick={()=> setSide(s=> s==='BLUE' ? 'RED' : 'BLUE')}>
+              {side==='BLUE' ? '🔵 BLUE' : '🔴 RED'}
+            </button>
+          ) : (
+            <button className={`btn-lol ${viewSide==='BLUE'?'btn-blue':'btn-red'}`} onClick={()=> setViewSide(s=> s==='BLUE' ? 'RED' : 'BLUE')}>
+              {viewSide==='BLUE' ? '🔵 Vous êtes BLUE' : '🔴 Vous êtes RED'}
+            </button>
+          )}
+          {mode==='local' && (
+            <button className="btn-lol btn-outline" onClick={()=> onShareRequest && onShareRequest({draft, phaseIdx, step}, viewSide==='BLUE'?'RED':'BLUE')}>📎 Copier lien pour l’adversaire</button>
+          )}
+        </div>
+
+        {pending && myTurn && (
+          <div className="bg-indigo-500/10 border border-indigo-500/40 p-4 rounded-2xl flex justify-between items-center">
+            <div>
+              <div className="text-slate-300">Selection</div>
+              <div className="text-xl font-bold">{champs.find(x=>x.id===pending)?.name || pending}</div>
+            </div>
+            <div className="flex gap-2">
+              {phase?.kind==='pick' && (
+                <button onClick={()=> applyAction(pending,'pick')} className="btn-cta" style={{ '--cta-from':'#10b981', '--cta-to':'#059669' }}>LOCK</button>
+              )}
+              {phase?.kind==='ban' && (
+                <button onClick={()=> applyAction(pending,'ban')} className="btn-cta" style={{ '--cta-from':'#ef4444', '--cta-to':'#b91c1c' }}>BAN</button>
+              )}
+              <button onClick={()=> setPending(null)} className="btn-lol btn-outline">Annuler</button>
+            </div>
+          </div>
+        )}
+        {/* Role tabs (sticky under header) */}
+        <div className="sticky top-20 z-30 -mx-2 px-2">
+          <div className="bg-slate-900/70 backdrop-blur border border-white/10 rounded-xl p-2 flex flex-wrap gap-2 justify-center">
+            {['ALL', ...ROLES].map(r=> (
+              <button
+                key={r}
+                onClick={()=> setTab(r)}
+                className={`px-3 py-1.5 rounded border ${tab===r? 'border-[#c8aa6e] bg-[#1b1f2e]':'border-white/10 bg-[#0e1320]/80'}`}
+              >{ROLE_LABELS[r]}</button>
+            ))}
+          </div>
+        </div>
+
+        <input className="w-full p-3 rounded bg-slate-800" placeholder="Rechercher..." value={q} onChange={e=>setQ(e.target.value)} />
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+          {avail.map(c=> (
+            <button
+              key={c.id}
+              onClick={()=> myTurn && setPending(c.id)}
+            className="border border-slate-600 rounded p-2 hover:border-yellow-500">
+            <img src={ICON(c.id)} alt={c.name} className="w-full h-32 object-cover rounded" />
+            <div className="mt-1 text-sm font-medium">{c.name}</div>
+          </button>
+          ))}
+        </div>
+
+        {/* Spacer so LCK bar doesn't overlap grid */}
+        <div className="h-40" />
+      </div>
+
+      <LCKBar draft={draft} ICON={ICON} NAME={(id)=> champs.find(c=>c.id===id)?.name || id} />
+    </>
+  );
+}
+
+function FearlessMatrix({ history, ICON, side }){
+  const ROLE_ORDER=['TOP','JUNGLE','MID','ADC','SUPPORT'];
+  const cols = side==='BLUE' ? ROLE_ORDER : [...ROLE_ORDER].reverse();
+  const rows = history.map(h=> ({ picks: side==='BLUE' ? h.blue.picks : h.red.picks }));
+  function assign(picks){
+    const res={TOP:null,JUNGLE:null,MID:null,ADC:null,SUPPORT:null};
+    const left=new Set(picks||[]);
+    cols.forEach(role=>{ if(res[role]==null){ const match=[...left].find(id=> rolesOf(id).includes(role)); if(match){ res[role]=match; left.delete(match); } }});
+    for(const id of left){ const slot = cols.find(r=> res[r]==null); if(slot) res[slot]=id; }
+    const map={}; cols.forEach(r=> map[r]=res[r]||null); return map;
+  }
+  if (!rows.length) return <div className="hidden md:flex min-w-[260px]"/>;
+  return (
+    <div className="hidden md:flex flex-col gap-1 min-w-[260px] max-w-[360px] overflow-x-auto">
+      {rows.map((r,idx)=>{
+        let map=assign(r.picks);
+        const any=Object.values(map).some(Boolean);
+        if(!any && r.picks && r.picks.length){
+          const blank={TOP:null,JUNGLE:null,MID:null,ADC:null,SUPPORT:null};
+          r.picks.slice(0,5).forEach((id,i)=>{ const role=cols[i]||'TOP'; if(blank[role]==null) blank[role]=id; });
+          map=blank;
+        }
+        return (
+          <div key={idx} className="flex items-center gap-1">
+            {cols.map(role=> (
+              <div key={role} className="w-8 h-8 rounded overflow-hidden border border-white/10 bg-slate-800/50 flex items-center justify-center">
+                {map[role] ? (
+                  <img src={ICON(map[role])} alt="" className="w-full h-full object-cover" />
+                ) : (
+                  <img src={roleIconURL(role)} alt={role} className="w-5 h-5 opacity-50" />
+                )}
+              </div>
+            ))}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function LCKBar({ draft, ICON, NAME }){
+  const rolesBlue=['SUPPORT','ADC','MID','JUNGLE','TOP'];
+  const rolesRed=['TOP','JUNGLE','MID','ADC','SUPPORT'];
+  const filled5=(arr)=>[...arr.slice(0,5), ...Array(Math.max(0,5-arr.length)).fill(null)];
+  const picksBlue=filled5(draft.blue.picks);
+  const picksRed=filled5(draft.red.picks);
+  const bansBlue=filled5(draft.blue.bans);
+  const bansRed=filled5(draft.red.bans);
+  return (
+    <div className="fixed bottom-0 left-0 right-0 z-50 bg-slate-900/95 border-t border-white/10 text-slate-200">
+      <div className="flex h-32">
+        {/* BLUE side */}
+        <div className="flex-1 flex flex-col">
+          <div className="flex items-center justify-start px-2 py-1">
+            {bansBlue.slice().reverse().map((id,i)=>(
+              <div key={i} className="w-8 h-8 mx-0.5">{id && <img src={ICON(id)} alt="" className="w-full h-full object-cover" />}</div>
+            ))}
+          </div>
+          <div className="grid grid-cols-5">
+            {rolesBlue.map((role,i)=>{
+              const id=picksBlue[4-i];
+              return (
+                <div key={i} className="p-1 text-center">
+                  {id ? (
+                    <>
+                      <img src={ICON(id)} alt="" className="w-full h-20 object-cover rounded mx-auto" />
+                      <div className="text-xs mt-1">{NAME(id)}</div>
+                    </>
+                  ) : (
+                    <img src={roleIconURL(role)} alt={role} className="w-full h-20 object-contain mx-auto opacity-40" />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        {/* VS */}
+        <div className="flex items-center justify-center w-28 border-x border-white/10"><div>VS</div></div>
+        {/* RED side */}
+        <div className="flex-1 flex flex-col">
+          <div className="flex items-center justify-end px-2 py-1">
+            {bansRed.map((id,i)=>(
+              <div key={i} className="w-8 h-8 mx-0.5">{id && <img src={ICON(id)} alt="" className="w-full h-full object-cover" />}</div>
+            ))}
+          </div>
+          <div className="grid grid-cols-5">
+            {rolesRed.map((role,i)=>{
+              const id=picksRed[i];
+              return (
+                <div key={i} className="p-1 text-center">
+                  {id ? (
+                    <>
+                      <img src={ICON(id)} alt="" className="w-full h-20 object-cover rounded mx-auto" />
+                      <div className="text-xs mt-1">{NAME(id)}</div>
+                    </>
+                  ) : (
+                    <img src={roleIconURL(role)} alt={role} className="w-full h-20 object-contain mx-auto opacity-40" />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ResultModal({ evaluation, onClose, onNext, canNext }){
+  const { winner, blue, red, bScore, rScore } = evaluation;
+  const metrics=[
+    { key:'engage', label:'Engage' },
+    { key:'front', label:'Frontline' },
+    { key:'poke', label:'Poke' },
+    { key:'catchup', label:'Catch' },
+    { key:'ad', label:'Phys (AD)' },
+    { key:'ap', label:'Magic (AP)' },
+    { key:'synergy', label:'Synergie' },
+  ];
+  const rows = metrics.map(m=> ({ label:m.label, blue:blue[m.key], red:red[m.key] }));
+  const bluePct = Math.round(100 * bScore / (bScore + rScore || 1));
+  const redPct = 100 - bluePct;
+  const [minimized,setMinimized]=React.useState(false);
+
+  if (minimized) return (
+    <div className="fixed bottom-4 left-4 z-50 bg-slate-900/90 border border-white/10 rounded-xl p-3">
+      <div className="flex items-center gap-3">
+        <div className="text-sm">Résultats: <span className={winner==='BLUE'? 'text-blue-400':'text-red-400'}>{winner}</span> ({winner==='BLUE'? bluePct:redPct}%)</div>
+        <button className="btn-lol btn-outline" onClick={()=>setMinimized(false)}>Agrandir</button>
+        {canNext && <button className="btn-lol btn-shine" onClick={onNext}>Game suivante</button>}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center" onClick={onClose}>
+      <div onClick={(e)=>e.stopPropagation()} className="bg-slate-900 p-6 rounded-2xl text-center w-full max-w-2xl">
+        <div className="flex justify-between items-center mb-2">
+          <h2 className="text-2xl font-bold">Évaluation de la draft</h2>
+          <div className="flex gap-2">
+            <button className="btn-lol btn-outline" onClick={()=>setMinimized(true)}>Réduire</button>
+            <button className="btn-lol btn-outline" onClick={onClose}>Fermer</button>
+          </div>
+        </div>
+        <div className="text-xl mb-2">Gagnant: <span className={winner==='BLUE'? 'text-blue-400':'text-red-400'}>{winner}</span></div>
+        <div className="text-sm mb-4">BLUE {bluePct}% vs RED {redPct}%</div>
+        <div className="space-y-3 text-left">
+          {rows.map((r,i)=>(
+            <div key={i}>
+              <div className="text-xs mb-1 opacity-80">{r.label}</div>
+              <div className="flex items-center gap-2">
+                <div className="flex-1 bg-slate-800 rounded h-3 overflow-hidden">
+                  <div className="h-3 bg-blue-500" style={{ width: `${Math.min(100, (r.blue/(r.blue+r.red||1))*100)}%` }} />
+                </div>
+                <div className="w-10 text-right text-xs">{r.blue}</div>
+              </div>
+              <div className="flex items-center gap-2 mt-1">
+                <div className="flex-1 bg-slate-800 rounded h-3 overflow-hidden">
+                  <div className="h-3 bg-red-500" style={{ width: `${Math.min(100, (r.red/(r.blue+r.red||1))*100)}%` }} />
+                </div>
+                <div className="w-10 text-right text-xs">{r.red}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="mt-6 flex justify-center gap-3">
+          {canNext && <button className="btn-lol btn-shine" onClick={onNext}>Game suivante</button>}
+          <button className="btn-lol btn-outline" onClick={onClose}>Fermer</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Styles(){
+  return (
+    <style>{`
+    :root{--lol-gold:#c8aa6e;}
+    @keyframes popIn{0%{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+    .animate-popIn{animation:popIn .28s cubic-bezier(.22,1,.36,1) both;}
+    .btn-lol{padding:.7rem 1rem;border-radius:14px;border:1px solid rgba(200,170,110,.55);background:#1a2236;color:#f3e7c7;}
+    .btn-blue{background:#0e1d33;color:#dff0ff;}
+    .btn-red{background:#3f1010;color:#ffe2e2;}
+    .btn-cta{border-radius:18px;padding:1.05rem 1.4rem;background:linear-gradient(to bottom,var(--cta-from),var(--cta-to));color:#fff;}
+    .panel-lol{border-radius:16px;background:#0b0f1d;border:1px solid rgba(255,255,255,.08);}
+    .title-lol{display:flex;align-items:center;justify-content:center;gap:.75rem;padding:.25rem .75rem;color:#f3e7c7;text-transform:uppercase;font-weight:700;}
+    .rule{flex:1;height:1px;background:linear-gradient(90deg,transparent,var(--lol-gold),transparent);}
+    `}</style>
+  );
+}
